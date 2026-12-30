@@ -45,12 +45,8 @@ impl Rat {
         let d = rhs.den / g1;
         let c = rhs.num / g2;
         let b = self.den / g2;
-        let num = a
-            .checked_mul(c)
-            .ok_or("RATIONAL_ARITHMETIC_OVERFLOW")?;
-        let den = b
-            .checked_mul(d)
-            .ok_or("RATIONAL_ARITHMETIC_OVERFLOW")?;
+        let num = a.checked_mul(c).ok_or("RATIONAL_ARITHMETIC_OVERFLOW")?;
+        let den = b.checked_mul(d).ok_or("RATIONAL_ARITHMETIC_OVERFLOW")?;
         Self::new(num, den)
     }
 
@@ -125,8 +121,7 @@ fn parse_corrob_node(obj: &BTreeMap<String, JsonVal>) -> Result<CorrobNode, Stri
     })
 }
 
-fn parse_corrob(req: &BTreeMap<String, JsonVal>) -> Result<ParsedCorrob, String> {
-    let c_obj = req.get("dag").and_then(JsonVal::as_obj).unwrap_or(req);
+fn parse_corrob_nodes(c_obj: &BTreeMap<String, JsonVal>) -> Result<BTreeMap<String, CorrobNode>, String> {
     let raw_nodes = c_obj
         .get("nodes")
         .and_then(JsonVal::as_arr)
@@ -142,71 +137,100 @@ fn parse_corrob(req: &BTreeMap<String, JsonVal>) -> Result<ParsedCorrob, String>
             return Err("duplicate corroboration node id".to_string());
         }
     }
+    Ok(nodes)
+}
+
+fn parse_corrob_edges(
+    c_obj: &BTreeMap<String, JsonVal>,
+    nodes: &BTreeMap<String, CorrobNode>,
+) -> Result<Vec<(String, String)>, String> {
+    let Some(raw_edges) = c_obj.get("edges").and_then(JsonVal::as_arr) else {
+        return Ok(Vec::new());
+    };
     let mut edge_set = BTreeSet::new();
-    if let Some(raw_edges) = c_obj.get("edges").and_then(JsonVal::as_arr) {
-        for item in raw_edges {
-            let obj = item.as_obj().ok_or("edge must be object")?;
-            let src = get_str(obj, "src", "");
-            let dst = get_str(obj, "dst", "");
-            if !nodes.contains_key(&src) || !nodes.contains_key(&dst) {
-                return Err("edge endpoint missing from corroboration nodes".to_string());
-            }
-            edge_set.insert((src, dst));
+    for item in raw_edges {
+        let obj = item.as_obj().ok_or("edge must be object")?;
+        let src = get_str(obj, "src", "");
+        let dst = get_str(obj, "dst", "");
+        if !nodes.contains_key(&src) || !nodes.contains_key(&dst) {
+            return Err("edge endpoint missing from corroboration nodes".to_string());
         }
+        edge_set.insert((src, dst));
     }
-    let claim_id = {
-        let c1 = get_str(req, "claim_id", "");
-        if c1.is_empty() { get_str(c_obj, "claim_id", "") } else { c1 }
-    };
-    if !nodes.contains_key(&claim_id) {
-        return Err("claim_id missing from corroboration nodes".to_string());
+    Ok(edge_set.into_iter().collect())
+}
+
+fn pick_req_str(
+    req: &BTreeMap<String, JsonVal>,
+    inner: &BTreeMap<String, JsonVal>,
+    key: &str,
+    default: &str,
+) -> String {
+    let v = get_str(req, key, "");
+    if v.is_empty() {
+        get_str(inner, key, default)
+    } else {
+        v
     }
-    let std_raw = {
-        let s1 = get_str(req, "standard", "");
-        if s1.is_empty() {
-            get_str(c_obj, "standard", "clear_and_convincing")
-        } else {
-            s1
-        }
-    };
-    let (standard, k_required, threshold, strict_gt) = resolve_standard(&std_raw)?;
-    let (comp_n, comp_d) = if let Some(comp_obj) = c_obj
+}
+
+fn parse_comprehensiveness(
+    req: &BTreeMap<String, JsonVal>,
+    c_obj: &BTreeMap<String, JsonVal>,
+) -> Result<Rat, String> {
+    if let Some(comp_obj) = c_obj
         .get("comprehensiveness")
         .or_else(|| req.get("comprehensiveness"))
         .and_then(JsonVal::as_obj)
     {
-        (get_i64(comp_obj, "num", 1), get_i64(comp_obj, "den", 1))
-    } else {
-        (
-            get_i64(c_obj, "comprehensiveness_num", 1),
-            get_i64(c_obj, "comprehensiveness_den", 1),
-        )
-    };
-    let comprehensiveness = Rat::new(comp_n as i128, comp_d as i128)?;
-    let mut active_rebuttals = 0i64;
-    if let Some(rebs) = c_obj
+        return Rat::new(
+            get_i64(comp_obj, "num", 1) as i128,
+            get_i64(comp_obj, "den", 1) as i128,
+        );
+    }
+    Rat::new(
+        get_i64(c_obj, "comprehensiveness_num", 1) as i128,
+        get_i64(c_obj, "comprehensiveness_den", 1) as i128,
+    )
+}
+
+fn count_active_rebuttals(
+    req: &BTreeMap<String, JsonVal>,
+    c_obj: &BTreeMap<String, JsonVal>,
+) -> i64 {
+    let Some(rebs) = c_obj
         .get("rebuttals")
         .or_else(|| req.get("rebuttals"))
         .and_then(JsonVal::as_arr)
-    {
-        for r in rebs {
-            if let Some(robj) = r.as_obj() {
-                if !get_bool(robj, "defeated", false) {
-                    active_rebuttals += 1;
-                }
-            }
-        }
+    else {
+        return 0;
+    };
+    rebs.iter()
+        .filter_map(JsonVal::as_obj)
+        .filter(|robj| !get_bool(robj, "defeated", false))
+        .count() as i64
+}
+
+fn parse_corrob(req: &BTreeMap<String, JsonVal>) -> Result<ParsedCorrob, String> {
+    let c_obj = req.get("dag").and_then(JsonVal::as_obj).unwrap_or(req);
+    let nodes = parse_corrob_nodes(c_obj)?;
+    let edges = parse_corrob_edges(c_obj, &nodes)?;
+    let claim_id = pick_req_str(req, c_obj, "claim_id", "");
+    if !nodes.contains_key(&claim_id) {
+        return Err("claim_id missing from corroboration nodes".to_string());
     }
+    let std_raw = pick_req_str(req, c_obj, "standard", "clear_and_convincing");
+    let (standard, k_required, threshold, strict_gt) = resolve_standard(&std_raw)?;
     Ok(ParsedCorrob {
         nodes,
-        edges: edge_set.into_iter().collect(),
+        edges,
         claim_id,
         standard,
         k_required,
         threshold,
         strict_gt,
-        comprehensiveness,
-        active_rebuttals,
+        comprehensiveness: parse_comprehensiveness(req, c_obj)?,
+        active_rebuttals: count_active_rebuttals(req, c_obj),
     })
 }
 
@@ -235,8 +259,7 @@ fn compute_foundherentist_warrant(
     for q in clues.into_iter().take(disjoint_k) {
         unexplained = unexplained.mul(q.complement_unit()?)?;
     }
-    let combined = unexplained.complement_unit()?;
-    combined.mul(comprehensiveness)
+    unexplained.complement_unit()?.mul(comprehensiveness)
 }
 
 fn seal_corrob_response(mut core: BTreeMap<String, JsonVal>) -> JsonVal {
@@ -247,88 +270,18 @@ fn seal_corrob_response(mut core: BTreeMap<String, JsonVal>) -> JsonVal {
     JsonVal::Obj(core)
 }
 
-pub fn handle_prove_corroboration(req: &BTreeMap<String, JsonVal>) -> Result<JsonVal, String> {
-    let pc = parse_corrob(req)?;
-    let all_ids: BTreeSet<String> = pc.nodes.keys().cloned().collect();
-    if kahn_topological_order(&all_ids, &pc.edges).is_none() {
-        let mut core = BTreeMap::new();
-        core.insert("active_rebuttals".to_string(), JsonVal::Num(pc.active_rebuttals));
-        core.insert("claim_id".to_string(), JsonVal::Str(pc.claim_id));
-        core.insert("disjoint_paths".to_string(), JsonVal::Num(0));
-        core.insert("grounded_origins".to_string(), JsonVal::Arr(Vec::new()));
-        core.insert("k_required".to_string(), JsonVal::Num(pc.k_required as i64));
-        core.insert("reason".to_string(), JsonVal::Str("CYCLIC_CITATION_RING".to_string()));
-        core.insert("standard".to_string(), JsonVal::Str(pc.standard));
-        core.insert(
-            "threshold_ratio".to_string(),
-            JsonVal::Str(format!("{}/{}", pc.threshold.num, pc.threshold.den)),
-        );
-        core.insert("verdict".to_string(), JsonVal::Str("BLACK".to_string()));
-        core.insert("vertex_cut".to_string(), JsonVal::Arr(Vec::new()));
-        core.insert("warrant_ratio".to_string(), JsonVal::Str("0/1".to_string()));
-        return Ok(seal_corrob_response(core));
-    }
-
-    let anc = ancestors_of(&pc.claim_id, &pc.edges);
-    let anc_edges: Vec<(String, String)> = pc
-        .edges
-        .iter()
-        .filter(|(u, v)| anc.contains(u) && anc.contains(v))
-        .cloned()
-        .collect();
-    let origins: BTreeSet<String> = anc
-        .iter()
-        .filter(|id| id.as_str() != pc.claim_id && pc.nodes[*id].kind == "origin")
-        .cloned()
-        .collect();
-
-    if origins.is_empty() {
-        let mut core = BTreeMap::new();
-        core.insert("active_rebuttals".to_string(), JsonVal::Num(pc.active_rebuttals));
-        core.insert("claim_id".to_string(), JsonVal::Str(pc.claim_id));
-        core.insert("disjoint_paths".to_string(), JsonVal::Num(0));
-        core.insert("grounded_origins".to_string(), JsonVal::Arr(Vec::new()));
-        core.insert("k_required".to_string(), JsonVal::Num(pc.k_required as i64));
-        core.insert("reason".to_string(), JsonVal::Str("NO_GROUNDED_PRIMARY_ORIGIN".to_string()));
-        core.insert("standard".to_string(), JsonVal::Str(pc.standard));
-        core.insert(
-            "threshold_ratio".to_string(),
-            JsonVal::Str(format!("{}/{}", pc.threshold.num, pc.threshold.den)),
-        );
-        core.insert("verdict".to_string(), JsonVal::Str("BLACK".to_string()));
-        core.insert("vertex_cut".to_string(), JsonVal::Arr(Vec::new()));
-        core.insert("warrant_ratio".to_string(), JsonVal::Str("0/1".to_string()));
-        return Ok(seal_corrob_response(core));
-    }
-
-    let (disjoint_paths, cut) =
-        min_lex_vertex_cut(&anc, &origins, &pc.claim_id, &anc_edges, true);
-    let warrant = compute_foundherentist_warrant(
-        &origins,
-        &pc.nodes,
-        disjoint_paths.max(0) as usize,
-        pc.comprehensiveness,
-    )?;
-    let ord = warrant.cmp_exact(pc.threshold)?;
-    let thresh_ok = if pc.strict_gt {
-        ord == Ordering::Greater
-    } else {
-        ord == Ordering::Greater || ord == Ordering::Equal
-    };
-
-    let (verdict, reason) = if pc.active_rebuttals > 0 {
-        ("BLACK", "ACTIVE_UNREFUTED_REBUTTAL")
-    } else if disjoint_paths < pc.k_required {
-        ("BLACK", "INSUFFICIENT_DISJOINT_PATHS")
-    } else if !thresh_ok {
-        ("BLACK", "WARRANT_BELOW_STANDARD_THRESHOLD")
-    } else {
-        ("WHITE", "CORROBORATION_PROVEN")
-    };
-
+fn build_corrob_response(
+    pc: &ParsedCorrob,
+    disjoint_paths: i32,
+    origins: Vec<String>,
+    cut: Vec<String>,
+    warrant: Rat,
+    verdict: &str,
+    reason: &str,
+) -> JsonVal {
     let mut core = BTreeMap::new();
     core.insert("active_rebuttals".to_string(), JsonVal::Num(pc.active_rebuttals));
-    core.insert("claim_id".to_string(), JsonVal::Str(pc.claim_id));
+    core.insert("claim_id".to_string(), JsonVal::Str(pc.claim_id.clone()));
     core.insert("disjoint_paths".to_string(), JsonVal::Num(disjoint_paths as i64));
     core.insert(
         "grounded_origins".to_string(),
@@ -336,7 +289,7 @@ pub fn handle_prove_corroboration(req: &BTreeMap<String, JsonVal>) -> Result<Jso
     );
     core.insert("k_required".to_string(), JsonVal::Num(pc.k_required as i64));
     core.insert("reason".to_string(), JsonVal::Str(reason.to_string()));
-    core.insert("standard".to_string(), JsonVal::Str(pc.standard));
+    core.insert("standard".to_string(), JsonVal::Str(pc.standard.clone()));
     core.insert(
         "threshold_ratio".to_string(),
         JsonVal::Str(format!("{}/{}", pc.threshold.num, pc.threshold.den)),
@@ -350,5 +303,84 @@ pub fn handle_prove_corroboration(req: &BTreeMap<String, JsonVal>) -> Result<Jso
         "warrant_ratio".to_string(),
         JsonVal::Str(format!("{}/{}", warrant.num, warrant.den)),
     );
-    Ok(seal_corrob_response(core))
+    seal_corrob_response(core)
+}
+
+fn decide_corrob_verdict(
+    pc: &ParsedCorrob,
+    disjoint_paths: i32,
+    ord: Ordering,
+) -> (&'static str, &'static str) {
+    let thresh_ok = if pc.strict_gt {
+        ord == Ordering::Greater
+    } else {
+        ord != Ordering::Less
+    };
+    if pc.active_rebuttals > 0 {
+        ("BLACK", "ACTIVE_UNREFUTED_REBUTTAL")
+    } else if disjoint_paths < pc.k_required {
+        ("BLACK", "INSUFFICIENT_DISJOINT_PATHS")
+    } else if !thresh_ok {
+        ("BLACK", "WARRANT_BELOW_STANDARD_THRESHOLD")
+    } else {
+        ("WHITE", "CORROBORATION_PROVEN")
+    }
+}
+
+pub fn handle_prove_corroboration(req: &BTreeMap<String, JsonVal>) -> Result<JsonVal, String> {
+    let pc = parse_corrob(req)?;
+    let zero_rat = Rat::new(0, 1)?;
+    let all_ids: BTreeSet<String> = pc.nodes.keys().cloned().collect();
+    if kahn_topological_order(&all_ids, &pc.edges).is_none() {
+        return Ok(build_corrob_response(
+            &pc,
+            0,
+            Vec::new(),
+            Vec::new(),
+            zero_rat,
+            "BLACK",
+            "CYCLIC_CITATION_RING",
+        ));
+    }
+    let anc = ancestors_of(&pc.claim_id, &pc.edges);
+    let anc_edges: Vec<(String, String)> = pc
+        .edges
+        .iter()
+        .filter(|(u, v)| anc.contains(u) && anc.contains(v))
+        .cloned()
+        .collect();
+    let origins: BTreeSet<String> = anc
+        .iter()
+        .filter(|id| id.as_str() != pc.claim_id && pc.nodes[*id].kind == "origin")
+        .cloned()
+        .collect();
+    if origins.is_empty() {
+        return Ok(build_corrob_response(
+            &pc,
+            0,
+            Vec::new(),
+            Vec::new(),
+            zero_rat,
+            "BLACK",
+            "NO_GROUNDED_PRIMARY_ORIGIN",
+        ));
+    }
+    let (disjoint_paths, cut) =
+        min_lex_vertex_cut(&anc, &origins, &pc.claim_id, &anc_edges, true);
+    let warrant = compute_foundherentist_warrant(
+        &origins,
+        &pc.nodes,
+        disjoint_paths.max(0) as usize,
+        pc.comprehensiveness,
+    )?;
+    let (verdict, reason) = decide_corrob_verdict(&pc, disjoint_paths, warrant.cmp_exact(pc.threshold)?);
+    Ok(build_corrob_response(
+        &pc,
+        disjoint_paths,
+        origins.into_iter().collect(),
+        cut,
+        warrant,
+        verdict,
+        reason,
+    ))
 }

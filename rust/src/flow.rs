@@ -98,10 +98,10 @@ impl Dinic {
     }
 }
 
-pub fn kahn_topological_order(
+fn build_in_deg_and_fwd(
     nodes: &BTreeSet<String>,
     edges: &[(String, String)],
-) -> Option<Vec<String>> {
+) -> (BTreeMap<String, usize>, BTreeMap<String, Vec<String>>) {
     let mut in_deg: BTreeMap<String, usize> = nodes.iter().map(|id| (id.clone(), 0)).collect();
     let mut fwd: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (u, v) in edges {
@@ -110,6 +110,14 @@ pub fn kahn_topological_order(
             fwd.entry(u.clone()).or_default().push(v.clone());
         }
     }
+    (in_deg, fwd)
+}
+
+pub fn kahn_topological_order(
+    nodes: &BTreeSet<String>,
+    edges: &[(String, String)],
+) -> Option<Vec<String>> {
+    let (mut in_deg, fwd) = build_in_deg_and_fwd(nodes, edges);
     let mut ready: BTreeSet<String> = in_deg
         .iter()
         .filter(|(_, &deg)| deg == 0)
@@ -118,22 +126,16 @@ pub fn kahn_topological_order(
     let mut order = Vec::with_capacity(nodes.len());
     while let Some(u) = ready.pop_first() {
         order.push(u.clone());
-        if let Some(nbrs) = fwd.get(&u) {
-            for v in nbrs {
-                if let Some(d) = in_deg.get_mut(v) {
-                    *d -= 1;
-                    if *d == 0 {
-                        ready.insert(v.clone());
-                    }
+        for v in fwd.get(&u).into_iter().flatten() {
+            if let Some(d) = in_deg.get_mut(v) {
+                *d -= 1;
+                if *d == 0 {
+                    ready.insert(v.clone());
                 }
             }
         }
     }
-    if order.len() == nodes.len() {
-        Some(order)
-    } else {
-        None
-    }
+    (order.len() == nodes.len()).then_some(order)
 }
 
 pub fn ancestors_of(target: &str, edges: &[(String, String)]) -> BTreeSet<String> {
@@ -146,15 +148,26 @@ pub fn ancestors_of(target: &str, edges: &[(String, String)]) -> BTreeSet<String
     anc.insert(target.to_string());
     q.push_back(target.to_string());
     while let Some(curr) = q.pop_front() {
-        if let Some(preds) = rev.get(&curr) {
-            for p in preds {
-                if anc.insert(p.clone()) {
-                    q.push_back(p.clone());
-                }
+        for p in rev.get(&curr).into_iter().flatten() {
+            if anc.insert(p.clone()) {
+                q.push_back(p.clone());
             }
         }
     }
     anc
+}
+
+fn build_filtered_fwd(
+    allowed_nodes: &BTreeSet<String>,
+    edges: &[(String, String)],
+) -> BTreeMap<String, BTreeSet<String>> {
+    let mut fwd: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (u, v) in edges {
+        if allowed_nodes.contains(u) && allowed_nodes.contains(v) {
+            fwd.entry(u.clone()).or_default().insert(v.clone());
+        }
+    }
+    fwd
 }
 
 pub fn reachable_from_set(
@@ -162,67 +175,27 @@ pub fn reachable_from_set(
     allowed_nodes: &BTreeSet<String>,
     edges: &[(String, String)],
 ) -> BTreeSet<String> {
-    let mut fwd: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (u, v) in edges {
-        if allowed_nodes.contains(u) && allowed_nodes.contains(v) {
-            fwd.entry(u.clone()).or_default().push(v.clone());
-        }
-    }
+    let fwd = build_filtered_fwd(allowed_nodes, edges);
     let mut vis = BTreeSet::new();
     let mut q = VecDeque::new();
-    for s in starts {
-        if allowed_nodes.contains(s) && vis.insert(s.clone()) {
-            q.push_back(s.clone());
-        }
+    for s in starts.intersection(allowed_nodes) {
+        vis.insert(s.clone());
+        q.push_back(s.clone());
     }
     while let Some(u) = q.pop_front() {
-        if let Some(nbrs) = fwd.get(&u) {
-            for v in nbrs {
-                if vis.insert(v.clone()) {
-                    q.push_back(v.clone());
-                }
+        for v in fwd.get(&u).into_iter().flatten() {
+            if vis.insert(v.clone()) {
+                q.push_back(v.clone());
             }
         }
     }
     vis
 }
 
-pub fn shortest_lex_path(
-    starts: &BTreeSet<String>,
+fn reconstruct_lex_path(
+    parent: &BTreeMap<String, Option<String>>,
     target: &str,
-    allowed_nodes: &BTreeSet<String>,
-    edges: &[(String, String)],
 ) -> Vec<String> {
-    if !allowed_nodes.contains(target) {
-        return Vec::new();
-    }
-    let mut fwd: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for (u, v) in edges {
-        if allowed_nodes.contains(u) && allowed_nodes.contains(v) {
-            fwd.entry(u.clone()).or_default().insert(v.clone());
-        }
-    }
-    let mut parent: BTreeMap<String, Option<String>> = BTreeMap::new();
-    let mut q = VecDeque::new();
-    for s in starts {
-        if allowed_nodes.contains(s) {
-            parent.insert(s.clone(), None);
-            q.push_back(s.clone());
-        }
-    }
-    while let Some(u) = q.pop_front() {
-        if u == target {
-            break;
-        }
-        if let Some(nbrs) = fwd.get(&u) {
-            for v in nbrs {
-                if !parent.contains_key(v) {
-                    parent.insert(v.clone(), Some(u.clone()));
-                    q.push_back(v.clone());
-                }
-            }
-        }
-    }
     if !parent.contains_key(target) {
         return Vec::new();
     }
@@ -234,6 +207,52 @@ pub fn shortest_lex_path(
     }
     path.reverse();
     path
+}
+
+pub fn shortest_lex_path(
+    starts: &BTreeSet<String>,
+    target: &str,
+    allowed_nodes: &BTreeSet<String>,
+    edges: &[(String, String)],
+) -> Vec<String> {
+    if !allowed_nodes.contains(target) {
+        return Vec::new();
+    }
+    let fwd = build_filtered_fwd(allowed_nodes, edges);
+    let mut parent: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut q = VecDeque::new();
+    for s in starts.intersection(allowed_nodes) {
+        parent.insert(s.clone(), None);
+        q.push_back(s.clone());
+    }
+    while let Some(u) = q.pop_front() {
+        if u == target {
+            break;
+        }
+        for v in fwd.get(&u).into_iter().flatten() {
+            if !parent.contains_key(v) {
+                parent.insert(v.clone(), Some(u.clone()));
+                q.push_back(v.clone());
+            }
+        }
+    }
+    reconstruct_lex_path(&parent, target)
+}
+
+fn intersect_pred_doms(
+    ps: &[String],
+    dom: &BTreeMap<String, BTreeSet<String>>,
+) -> BTreeSet<String> {
+    let Some(first_dom) = ps.first().and_then(|p| dom.get(p)) else {
+        return BTreeSet::new();
+    };
+    let mut d_set = first_dom.clone();
+    for p in ps.iter().skip(1) {
+        if let Some(other) = dom.get(p) {
+            d_set.retain(|x| other.contains(x));
+        }
+    }
+    d_set
 }
 
 pub fn compute_dag_dominators(
@@ -250,21 +269,47 @@ pub fn compute_dag_dominators(
     }
     let mut dom: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for u in topo_anc {
-        let mut d_set = BTreeSet::new();
-        if let Some(ps) = preds.get(u) {
-            if let Some(first_dom) = dom.get(&ps[0]) {
-                d_set = first_dom.clone();
-                for p in ps.iter().skip(1) {
-                    if let Some(other) = dom.get(p) {
-                        d_set.retain(|x| other.contains(x));
-                    }
-                }
-            }
-        }
+        let mut d_set = preds
+            .get(u)
+            .map_or_else(BTreeSet::new, |ps| intersect_pred_doms(ps, &dom));
         d_set.insert(u.clone());
         dom.insert(u.clone(), d_set);
     }
     dom.remove(target).unwrap_or_default()
+}
+
+fn wire_split_edges(
+    dinic: &mut Dinic,
+    idx_map: &BTreeMap<String, usize>,
+    target: &str,
+    snk_idx: usize,
+    edges: &[(String, String)],
+) {
+    for (u, v) in edges {
+        let Some(&ui) = idx_map.get(u) else {
+            continue;
+        };
+        if v == target {
+            dinic.add_edge(2 * ui + 1, snk_idx, FLOW_INF);
+        } else if let Some(&vi) = idx_map.get(v) {
+            dinic.add_edge(2 * ui + 1, 2 * vi, FLOW_INF);
+        }
+    }
+}
+
+fn collect_saturated_nodes(
+    dinic: &Dinic,
+    internal_nodes: &[String],
+    split_edge_idx: &[usize],
+    banned: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let mut saturated = BTreeSet::new();
+    for (i, id) in internal_nodes.iter().enumerate() {
+        if !banned.contains(id) && dinic.residual_cap(2 * i, split_edge_idx[i]) == 0 {
+            saturated.insert(id.clone());
+        }
+    }
+    saturated
 }
 
 fn run_split_flow(
@@ -276,41 +321,27 @@ fn run_split_flow(
     unit_source_edges: bool,
 ) -> (i32, BTreeSet<String>) {
     let k = internal_nodes.len();
-    let src_idx = 2 * k;
-    let snk_idx = 2 * k + 1;
-    let mut idx_map = BTreeMap::new();
-    for (i, id) in internal_nodes.iter().enumerate() {
-        idx_map.insert(id.clone(), i);
-    }
+    let (src_idx, snk_idx) = (2 * k, 2 * k + 1);
+    let idx_map: BTreeMap<String, usize> = internal_nodes
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (id.clone(), i))
+        .collect();
     let mut dinic = Dinic::new(2 * k + 2);
-    let mut split_edge_idx = vec![0usize; k];
-    for (i, id) in internal_nodes.iter().enumerate() {
-        let cap = if banned.contains(id) { 0 } else { 1 };
-        split_edge_idx[i] = dinic.add_edge(2 * i, 2 * i + 1, cap);
-    }
+    let split_edge_idx: Vec<usize> = internal_nodes
+        .iter()
+        .enumerate()
+        .map(|(i, id)| dinic.add_edge(2 * i, 2 * i + 1, i32::from(!banned.contains(id))))
+        .collect();
+    let src_cap = if unit_source_edges { 1 } else { FLOW_INF };
     for s in sources {
         if let Some(&i) = idx_map.get(s) {
-            let cap = if unit_source_edges { 1 } else { FLOW_INF };
-            dinic.add_edge(src_idx, 2 * i, cap);
+            dinic.add_edge(src_idx, 2 * i, src_cap);
         }
     }
-    for (u, v) in edges {
-        if let Some(&ui) = idx_map.get(u) {
-            if v == target {
-                dinic.add_edge(2 * ui + 1, snk_idx, FLOW_INF);
-            } else if let Some(&vi) = idx_map.get(v) {
-                dinic.add_edge(2 * ui + 1, 2 * vi, FLOW_INF);
-            }
-        }
-    }
+    wire_split_edges(&mut dinic, &idx_map, target, snk_idx, edges);
     let flow = dinic.max_flow(src_idx, snk_idx);
-    let mut saturated = BTreeSet::new();
-    for (i, id) in internal_nodes.iter().enumerate() {
-        if !banned.contains(id) && dinic.residual_cap(2 * i, split_edge_idx[i]) == 0 {
-            saturated.insert(id.clone());
-        }
-    }
-    (flow, saturated)
+    (flow, collect_saturated_nodes(&dinic, internal_nodes, &split_edge_idx, banned))
 }
 
 pub fn min_lex_vertex_cut(
@@ -332,19 +363,10 @@ pub fn min_lex_vertex_cut(
         .cloned()
         .collect();
     let mut banned = BTreeSet::new();
-    let (mut rem, mut saturated) = run_split_flow(
-        &internal,
-        sources,
-        target,
-        edges,
-        &banned,
-        unit_source_edges,
-    );
+    let (mut rem, mut saturated) =
+        run_split_flow(&internal, sources, target, edges, &banned, unit_source_edges);
     let total_flow = rem;
-    if rem == 0 {
-        return (0, Vec::new());
-    }
-    let mut cut = Vec::with_capacity(rem as usize);
+    let mut cut = Vec::new();
     for cand in &internal {
         if rem == 0 {
             break;
@@ -353,14 +375,8 @@ pub fn min_lex_vertex_cut(
             continue;
         }
         banned.insert(cand.clone());
-        let (next_flow, next_sat) = run_split_flow(
-            &internal,
-            sources,
-            target,
-            edges,
-            &banned,
-            unit_source_edges,
-        );
+        let (next_flow, next_sat) =
+            run_split_flow(&internal, sources, target, edges, &banned, unit_source_edges);
         if next_flow == rem - 1 {
             cut.push(cand.clone());
             rem = next_flow;
