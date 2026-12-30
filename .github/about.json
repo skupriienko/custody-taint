@@ -1,0 +1,21 @@
+{
+  "name": "custody-taint",
+  "description": "Zero-dependency Python and Pure Safe Rust evidentiary provenance prover: exclusionary taint dominator/min-cut analyzer, C2PA-style media edit-DAG tamper-window verifier, and Menger vertex-disjoint independent corroboration engine.",
+  "topics": [
+    "chain-of-custody",
+    "content-provenance",
+    "corroboration",
+    "digital-forensics",
+    "evidence",
+    "graph-algorithms",
+    "legaltech",
+    "mcp",
+    "model-context-protocol",
+    "osint",
+    "python",
+    "rust",
+    "zero-dependency"
+  ],
+  "license": "Apache-2.0",
+  "version": "0.1.0"
+}

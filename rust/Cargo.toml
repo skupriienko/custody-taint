@@ -1,0 +1,12 @@
+[package]
+name = "custody-taint-worker"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+authors = ["Serhii Kupriienko <61395455+skupriienko@users.noreply.github.com>"]
+repository = "https://github.com/skupriienko/custody-taint"
+description = "Pure Safe Rust evidentiary taint min-cut, media edit-DAG, and Menger corroboration worker."
+keywords = ["forensics", "chain-of-custody", "provenance", "corroboration", "mcp"]
+categories = ["command-line-utilities", "development-tools", "algorithms"]
+
+[dependencies]
